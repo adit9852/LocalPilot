@@ -13,3 +13,5 @@
 .externalNativeBuild
 .cxx
 local.properties
+# Local LLM models
+app/src/main/assets/*.litertlm
