@@ -2,12 +2,12 @@ package com.example.localpilot
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,7 +42,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,7 +51,6 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
@@ -173,7 +171,7 @@ fun ChatScreen(modifier: Modifier = Modifier, viewModel: ChatViewModel = viewMod
             MessageInput(
                 value = input,
                 onValueChange = { input = it },
-                placeholder = if (state.isListening) "Listening… release when done" else "Message"
+                placeholder = if (state.isListening) "Listening… tap to stop" else "Message"
             ) {
                 // Mic when the field is empty, send once there is text.
                 if (input.isBlank() || state.isListening) {
@@ -226,7 +224,7 @@ private fun EmptyChat(modifier: Modifier = Modifier) {
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "Type a message, or hold the mic to talk.",
+            text = "Type a message, or tap the mic to talk.",
             style = MessageStyle,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -335,10 +333,26 @@ fun VoiceInputButton(viewModel: ChatViewModel, isGenerating: Boolean) {
     val colors = MaterialTheme.colorScheme
     val state by viewModel.state.collectAsState()
     val isListening = state.isListening
-    val generating by rememberUpdatedState(isGenerating)
+    val enabled = isListening || !isGenerating
+
+    val startListening = {
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        viewModel.startListening()
+    }
+
     val micPermission = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
-    ) { /* handled on next press */ }
+    ) { granted ->
+        if (granted) {
+            startListening()
+        } else {
+            Toast.makeText(
+                context,
+                "Allow microphone access in Settings to use voice",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
 
     Box(
         contentAlignment = Alignment.Center,
@@ -346,38 +360,25 @@ fun VoiceInputButton(viewModel: ChatViewModel, isGenerating: Boolean) {
             .size(48.dp)
             .clip(CircleShape)
             .background(if (isListening) colors.error else Color.Transparent)
-            .pointerInput(viewModel) {
-                detectTapGestures(
-                    onPress = {
-                        if (generating) return@detectTapGestures
-                        val granted = ContextCompat.checkSelfPermission(
-                            context,
-                            Manifest.permission.RECORD_AUDIO
-                        ) == PackageManager.PERMISSION_GRANTED
+            .clickable(enabled = enabled, role = Role.Button) {
+                val granted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
 
-                        if (!granted) {
-                            micPermission.launch(Manifest.permission.RECORD_AUDIO)
-                            return@detectTapGestures
-                        }
-
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        viewModel.startListening()
-                        try {
-                            tryAwaitRelease()
-                        } finally {
-                            // Also runs if the gesture is cancelled, so the mic never stays on.
-                            viewModel.stopListening()
-                        }
-                    }
-                )
+                when {
+                    isListening -> viewModel.stopListening()
+                    granted -> startListening()
+                    else -> micPermission.launch(Manifest.permission.RECORD_AUDIO)
+                }
             }
     ) {
         Icon(
             imageVector = MicIcon,
-            contentDescription = if (isListening) "Listening" else "Hold to talk",
+            contentDescription = if (isListening) "Stop listening" else "Start voice input",
             tint = when {
                 isListening -> colors.onError
-                isGenerating -> colors.onSurfaceVariant.copy(alpha = 0.4f)
+                !enabled -> colors.onSurfaceVariant.copy(alpha = 0.4f)
                 else -> colors.onSurface
             },
             modifier = Modifier.size(24.dp)
