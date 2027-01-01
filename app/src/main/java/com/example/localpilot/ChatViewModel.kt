@@ -2,6 +2,7 @@ package com.example.localpilot
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.Conversation
@@ -11,6 +12,7 @@ import com.google.ai.edge.litertlm.EngineConfig
 import java.util.concurrent.Executors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
@@ -22,6 +24,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 data class Message(val text: String, val isUser: Boolean)
 
@@ -45,6 +48,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     val state: StateFlow<ChatState> = _state.asStateFlow()
 
     private val voice by lazy { VoiceController(app) }
+    private val actions = ActionExecutor(app)
 
     init {
         voice.onListenChange = { listening ->
@@ -77,7 +81,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                             systemInstruction = Contents.of("You are a helpful assistant.")
                         )
                     )
-                    _state.update { it.copy(ready = true) }
+                    _state.update { it.copy(ready = true, error = null) }
                 } catch (e: Exception) {
                     release()
                     _state.update { it.copy(error = e.message) }
@@ -87,6 +91,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun send(text: String, speak: Boolean = false) {
+        val action = CommandMatcher.match(text)
+        if (action != null) {
+            runAction(text, action, speak)
+            return
+        }
+
+        if (!_state.value.ready) {
+            _state.update { it.copy(error = "The model isn't ready yet. Try again in a moment.") }
+            return
+        }
+
         scope.launch {
             if (!_state.value.ready || _state.value.busy) return@launch
 
@@ -125,6 +140,19 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // Uses viewModelScope because `scope` has one thread, which is blocked while the model loads.
+    private fun runAction(text: String, action: DeviceAction, speak: Boolean) {
+        if (_state.value.busy) return
+        _state.update {
+            it.copy(busy = true, messages = it.messages + Message(text, true), error = null)
+        }
+        viewModelScope.launch {
+            val reply = withContext(Dispatchers.Default) { actions.run(action) }
+            _state.update { it.copy(busy = false, messages = it.messages + Message(reply, false)) }
+            if (speak) voice.speak(reply)
+        }
+    }
+
     fun startListening() {
         if (_state.value.busy) return
         voice.startListening()
@@ -145,7 +173,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         conversation = null
         engine?.close()
         engine = null
-        _state.update { ChatState() }
+        // Keeps messages: a command may have run before the model finished loading.
+        _state.update { it.copy(ready = false, busy = false, error = null) }
     }
 
     override fun onCleared() {
