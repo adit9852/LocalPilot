@@ -8,15 +8,37 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.net.Uri
 
-/** Runs a [DeviceAction] and returns a short sentence to show and speak. */
+sealed interface ActionResult {
+    /** Finished, with a short sentence to show and speak. */
+    data class Done(val text: String) : ActionResult
+
+    /** Ask the user, then use [ActionExecutor.placeCall]. */
+    data class ConfirmCall(val contact: Contact) : ActionResult
+}
+
+/** Runs a [DeviceAction]. */
 class ActionExecutor(context: Context) {
 
     private val appContext = context.applicationContext
+    private val contacts = ContactFinder(appContext)
 
-    fun run(action: DeviceAction): String = when (action) {
-        is DeviceAction.Torch -> setTorch(action.on)
-        is DeviceAction.OpenApp -> openApp(action.name)
-        is DeviceAction.YouTubeSearch -> searchYouTube(action.query)
+    /** What has to be allowed before [action] can run, or null. */
+    fun missingPermission(action: DeviceAction): AppPermission? {
+        val person = when (action) {
+            is DeviceAction.Call -> action.to
+            is DeviceAction.WhatsApp -> action.to
+            else -> return null
+        }
+        val needsContacts = !isPhoneNumber(person) && !AppPermission.CONTACTS.isGranted(appContext)
+        return if (needsContacts) AppPermission.CONTACTS else null
+    }
+
+    fun run(action: DeviceAction): ActionResult = when (action) {
+        is DeviceAction.Torch -> ActionResult.Done(setTorch(action.on))
+        is DeviceAction.OpenApp -> ActionResult.Done(openApp(action.name))
+        is DeviceAction.YouTubeSearch -> ActionResult.Done(searchYouTube(action.query))
+        is DeviceAction.Call -> findPersonToCall(action.to)
+        is DeviceAction.WhatsApp -> ActionResult.Done(whatsApp(action.to, action.message))
     }
 
     // setTorchMode doesn't need the CAMERA permission.
@@ -69,6 +91,67 @@ class ActionExecutor(context: Context) {
             "I couldn't open YouTube."
         }
     }
+
+    // Never calls straight away, because a name can be misheard.
+    private fun findPersonToCall(to: String): ActionResult {
+        if (isPhoneNumber(to)) return ActionResult.ConfirmCall(Contact(to, to))
+
+        val all = contacts.all()
+        val names = matchNames(to, all.map { it.name })
+        if (names.size != 1) return ActionResult.Done(whichContact(to, names))
+        return ActionResult.ConfirmCall(all.first { it.name == names.single() })
+    }
+
+    /** Call this only after the user confirms. Without phone access it opens the dialer instead. */
+    fun placeCall(contact: Contact): String {
+        val number = Uri.fromParts("tel", contact.number, null)
+        return when {
+            AppPermission.PHONE.isGranted(appContext) && start(Intent(Intent.ACTION_CALL, number)) ->
+                "Calling ${contact.name}."
+            start(Intent(Intent.ACTION_DIAL, number)) ->
+                "Tap the call button to ring ${contact.name}."
+            else -> "I couldn't open the phone app."
+        }
+    }
+
+    // WhatsApp only lets other apps fill in the message. You press send.
+    private fun whatsApp(to: String, message: String?): String {
+        val contact: Contact
+        val text: String
+        if (isPhoneNumber(to)) {
+            contact = Contact(to, to)
+            text = message.orEmpty()
+        } else {
+            val all = contacts.all()
+            val savedNames = all.map { it.name }
+            val (names, rest) =
+                if (message == null) splitNameAndMessage(to, savedNames)
+                else matchNames(to, savedNames) to message
+            if (names.size != 1) return whichContact(to, names)
+            contact = all.first { it.name == names.single() }
+            text = rest
+        }
+
+        val digits = contacts.internationalDigits(contact.number)
+            ?: return "The number for ${contact.name} doesn't look right for WhatsApp."
+        val link = Uri.parse("https://wa.me/$digits?text=" + Uri.encode(text))
+        val opened = listOf("com.whatsapp", "com.whatsapp.w4b").any { app ->
+            start(Intent(Intent.ACTION_VIEW, link).setPackage(app))
+        }
+
+        return when {
+            !opened -> "WhatsApp isn't installed on this phone."
+            text.isBlank() -> "Opening your chat with ${contact.name}."
+            else -> "Your message to ${contact.name} is ready. Tap send in WhatsApp."
+        }
+    }
+
+    private fun whichContact(spoken: String, matches: List<String>): String =
+        if (matches.isEmpty()) {
+            "I couldn't find $spoken in your contacts."
+        } else {
+            "I found ${matches.take(4).joinToString(", ")}. Say the full name of the one you want."
+        }
 
     private fun start(intent: Intent): Boolean = try {
         appContext.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))

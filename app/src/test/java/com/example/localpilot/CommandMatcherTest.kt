@@ -10,7 +10,8 @@ class CommandMatcherTest {
     fun torch() {
         listOf(
             "turn on flash", "Turn on the flashlight.", "turn the torch on", "torch on",
-            "can you please switch on the flash light?", "torch on karo", "enable flashlight"
+            "can you please switch on the flash light?", "torch on karo", "enable flashlight",
+            "hey pilot, turn on the torch"
         ).forEach { assertEquals(it, DeviceAction.Torch(true), CommandMatcher.match(it)) }
 
         listOf("turn off the torch", "flash off", "switch flashlight off please")
@@ -40,9 +41,58 @@ class CommandMatcherTest {
     fun normalQuestionsGoToTheModel() {
         listOf(
             "how does a flashlight work", "what is youtube", "open a bank account",
-            "open WhatsApp and message mum", "who invented the torch", "tell me a joke",
+            "call me Sam", "call of duty tips", "call Riya on WhatsApp", "who invented the torch", "tell me a joke",
             "how do I open YouTube", "search for the meaning of life", ""
         ).forEach { assertNull(it, CommandMatcher.match(it)) }
+    }
+
+    @Test
+    fun call() {
+        mapOf(
+            "call Kala Ayush new" to "Kala Ayush new", "Call mum now" to "mum",
+            "make a call to Ayush" to "Ayush", "Ayush ko call karo" to "Ayush",
+            "dial 98765 43210" to "98765 43210"
+        ).forEach { (said, to) -> assertEquals(DeviceAction.Call(to), CommandMatcher.match(said)) }
+    }
+
+    @Test
+    fun whatsApp() {
+        listOf(
+            "open WhatsApp and search for Jaanvi Khetri and message her hi",
+            "open WhatsApp and message Jaanvi Khetri saying hi",
+            "open WhatsApp and send hi to Jaanvi Khetri",
+            "message Jaanvi Khetri on WhatsApp saying hi",
+            "send hi to Jaanvi Khetri on WhatsApp",
+            "send hi on WhatsApp to Jaanvi Khetri",
+            "send a WhatsApp message to Jaanvi Khetri saying hi",
+            "message Jaanvi Khetri saying hi"
+        ).forEach {
+            assertEquals(it, DeviceAction.WhatsApp("Jaanvi Khetri", "hi"), CommandMatcher.match(it))
+        }
+
+        listOf("open WhatsApp and message Jaanvi Khetri hi", "message Jaanvi Khetri hi on WhatsApp")
+            .forEach {
+                assertEquals(it, DeviceAction.WhatsApp("Jaanvi Khetri hi", null), CommandMatcher.match(it))
+            }
+    }
+
+    @Test
+    fun confirmingACall() {
+        listOf("Yes.", "okay", "haan").forEach { assertEquals(it, true, CommandMatcher.yesOrNo(it)) }
+        listOf("No", "cancel", "nahi").forEach { assertEquals(it, false, CommandMatcher.yesOrNo(it)) }
+        assertNull(CommandMatcher.yesOrNo("yesterday was fun"))
+    }
+
+    @Test
+    fun contactNames() {
+        val names = listOf("Kala Ayush New", "Ayush Office", "Jaanvi Khetri", "Mum")
+        assertEquals(listOf("Kala Ayush New"), matchNames("Kala Ayush new", names))
+        assertEquals(listOf("Jaanvi Khetri"), matchNames("Janvi Khatri", names))
+        assertEquals(listOf("Kala Ayush New", "Ayush Office"), matchNames("Ayush", names))
+        assertEquals(emptyList<String>(), matchNames("Rahul", names))
+        assertEquals(listOf("Jaanvi Khetri") to "hi", splitNameAndMessage("Jaanvi Khetri hi", names))
+        assertEquals(listOf("Jaanvi Khetri") to "see you", splitNameAndMessage("Janvi see you", names))
+        assertEquals(listOf("Mum") to "", splitNameAndMessage("mum", names))
     }
 
     @Test
